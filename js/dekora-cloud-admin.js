@@ -32,10 +32,18 @@ function waitForUser() {
 async function checkAdmin() {
   const user = await waitForUser();
   if (!user) { location.replace('login.html'); return null; }
-  const snap = await fb.getDoc(fb.doc(db, 'admins', user.uid)).catch(() => null);
-  if (!snap || !snap.exists()) {
+  let snap = null;
+  try { snap = await fb.getDoc(fb.doc(db, 'admins', user.uid)); }
+  catch (e) {
+    console.error('[DEKORA] vérification admin', e);
     await fb.signOut(auth);
-    location.replace('login.html?e=acces');
+    location.replace('login.html?e=erreur&c=' + encodeURIComponent((e && e.code) || 'inconnue'));
+    return null;
+  }
+  if (!snap.exists()) {
+    const uid = user.uid;
+    await fb.signOut(auth);
+    location.replace('login.html?e=acces&uid=' + encodeURIComponent(uid));
     return null;
   }
   return user;

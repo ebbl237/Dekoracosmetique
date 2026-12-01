@@ -16,7 +16,9 @@ const note=document.querySelector('.note');
 if(note) note.textContent = enabled
   ? 'Connexion sécurisée par Firebase Authentication. Seuls les comptes déclarés administrateurs accèdent au cockpit.'
   : 'Firebase n’est pas encore configuré (js/firebase-config.js) : la connexion est indisponible.';
-if(new URLSearchParams(location.search).get('e')==='acces') say('Ce compte n’a pas les droits d’administration DÉKORA.');
+{const qp=new URLSearchParams(location.search);
+ if(qp.get('e')==='acces') say('Ce compte n’a pas les droits d’administration DÉKORA.'+(qp.get('uid')?' UID du compte : '+qp.get('uid'):''));
+ if(qp.get('e')==='erreur') say('Vérification des droits impossible ('+(qp.get('c')||'erreur inconnue')+'). Réessayez ou contactez le support.');}
 async function isAdmin(u){const s=await fb.getDoc(fb.doc(db,'admins',u.uid));return s.exists();}
 if(enabled){
   const stop=fb.onAuthStateChanged(auth, async u=>{stop(); if(u && await isAdmin(u).catch(()=>false)) location.replace('index.html');});
@@ -28,7 +30,9 @@ form.addEventListener('submit', async e=>{
   btn.disabled=true; btn.textContent='Connexion…'; err.style.display='none';
   try{
     const {user}=await fb.signInWithEmailAndPassword(auth,email,pass);
-    if(!(await isAdmin(user))){await fb.signOut(auth);say('Ce compte n’a pas les droits d’administration DÉKORA.');return;}
+    let ok=false;
+    try{ok=await isAdmin(user);}catch(ax){await fb.signOut(auth);say('Vérification des droits impossible ('+(ax&&ax.code||ax)+').');return;}
+    if(!ok){const uid=user.uid;await fb.signOut(auth);say('Ce compte n’a pas les droits d’administration DÉKORA. UID du compte : '+uid+' — il doit exister un document admins/'+uid+' dans Firestore.');return;}
     location.replace('index.html');
   }catch(ex){
     const c=ex&&ex.code||'';
