@@ -1,0 +1,117 @@
+rules_version = '2';
+
+// DÉKORA — Règles de sécurité Firestore
+// Public : lecture du catalogue/contenus, création de commandes, messages, newsletter, routines,
+//          consultation du statut d'une commande par sa référence exacte.
+// Admin  : tout le reste. Un admin = compte Authentication + document admins/{uid}
+//          (créé à la main dans la console, jamais depuis le site).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function txt(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function optTxt(d, k, max) { return !(k in d) || (d[k] is string && d[k].size() <= max); }
+    function num(v, min, max) { return (v is int || v is float) && v >= min && v <= max; }
+
+    // ---------- Administrateurs ----------
+    match /admins/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // ---------- Catalogue & contenus publiés ----------
+    match /catalog/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+    match /site/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // ---------- Commandes ----------
+    match /orders/{ref} {
+      function validNewOrder(d) {
+        return d.keys().hasOnly(['ref', 'id', 'name', 'email', 'phone', 'commune', 'quartier', 'address',
+                                 'payment', 'items', 'subtotal', 'discount', 'total', 'status', 'createdAt',
+                                 'source', 'stockApplied', 'promo', 'receivedAt'])
+          && d.keys().hasAll(['ref', 'name', 'phone', 'commune', 'address', 'payment', 'items', 'total',
+                              'status', 'createdAt', 'receivedAt', 'stockApplied'])
+          && d.ref == ref && ref.matches('^DK[-A-Z0-9]{6,24}$')
+          && txt(d.name, 1, 120) && txt(d.phone, 6, 30) && txt(d.commune, 1, 80) && txt(d.address, 1, 500)
+          && optTxt(d, 'email', 160) && optTxt(d, 'quartier', 120) && optTxt(d, 'promo', 40) && optTxt(d, 'source', 20)
+          && d.payment in ['Mobile Money', 'Espèces à la livraison', 'À définir']
+          && d.items is list && d.items.size() >= 1 && d.items.size() <= 50
+          && num(d.total, 0, 10000000)
+          && (!('subtotal' in d) || num(d.subtotal, 0, 10000000))
+          && (!('discount' in d) || num(d.discount, 0, 10000000))
+          && d.status == 'Nouvelle'
+          && d.stockApplied == false
+          && txt(d.createdAt, 10, 40)
+          && d.receivedAt == request.time;
+      }
+      // Création publique, obligatoirement accompagnée de sa fiche de suivi (même lot d'écriture).
+      allow create: if validNewOrder(request.resource.data)
+        && getAfter(/databases/$(database)/documents/tracking/$(ref)).data.status == 'Nouvelle';
+      allow read, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- Suivi public (statut uniquement, aucune donnée personnelle) ----------
+    match /tracking/{ref} {
+      allow get: if true;                 // consultation par référence exacte
+      allow list: if isAdmin();           // pas d'énumération publique
+      allow create: if isAdmin() || (
+        request.resource.data.keys().hasOnly(['ref', 'status', 'updatedAt'])
+        && request.resource.data.ref == ref
+        && request.resource.data.status == 'Nouvelle'
+        && request.resource.data.updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(ref)));
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ---------- Messages du formulaire de contact ----------
+    match /messages/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['id', 'name', 'email', 'subject', 'body', 'date', 'read', 'createdAt', 'source'])
+        && txt(request.resource.data.name, 1, 120)
+        && txt(request.resource.data.email, 3, 160)
+        && txt(request.resource.data.body, 1, 5000)
+        && optTxt(request.resource.data, 'subject', 200)
+        && optTxt(request.resource.data, 'date', 40)
+        && optTxt(request.resource.data, 'source', 20)
+        && request.resource.data.read == false
+        && request.resource.data.createdAt == request.time;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ---------- Newsletter (id du document = e-mail en minuscules) ----------
+    match /newsletter/{email} {
+      allow create: if request.resource.data.keys().hasOnly(['email', 'createdAt', 'source'])
+        && request.resource.data.email == email
+        && email.size() <= 160 && email.matches('^[^@ /]+@[^@ /]+[.][^@ /]+$')
+        && request.resource.data.createdAt == request.time;
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    // ---------- Routines générées (statistiques anonymes) ----------
+    match /routines/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['skin', 'goal', 'frequency', 'createdAt'])
+        && txt(request.resource.data.skin, 1, 60)
+        && txt(request.resource.data.goal, 1, 60)
+        && optTxt(request.resource.data, 'frequency', 60)
+        && request.resource.data.createdAt == request.time;
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    // Tout le reste est fermé.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
